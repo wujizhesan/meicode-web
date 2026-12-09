@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import {
+  cancelTask,
   framePayload,
   parseSseFrames,
   streamMessage,
@@ -232,5 +233,53 @@ describe('listTasks 兼容旧服务端', () => {
     const init = mock.mock.calls[0][1] as RequestInit
     const body = JSON.parse(String(init.body)) as { params: Record<string, unknown> }
     expect(body.params).not.toHaveProperty('query')
+  })
+})
+
+describe('SSE CRLF 兼容、畸形帧容错与任务取消', () => {
+  it('parseSseFrames 与 framePayload 兼容 CRLF 分隔符', () => {
+    const { frames, rest } = parseSseFrames('data: {"a":1}\r\n\r\ndata: {"b":2}\r\n\r\ndata: half')
+    expect(frames).toHaveLength(2)
+    expect(framePayload(frames[0])).toEqual({ a: 1 })
+    expect(framePayload(frames[1])).toEqual({ b: 2 })
+    expect(rest).toBe('data: half')
+  })
+
+  it('streamMessage 跳过单帧畸形 JSON 并回调 onTaskId', async () => {
+    const sse = [
+      'data: {broken json',
+      'data: {"result":{"task":{"id":"task-99","contextId":"ctx-9","status":{"state":"TASK_STATE_WORKING"}}}}',
+    ].join('\r\n\r\n') + '\r\n\r\n'
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(sse))
+        controller.close()
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, { status: 200 })))
+
+    const events: A2AStreamResponse[] = []
+    let seenTaskId = ''
+    await streamMessage(
+      { endpoint: '/a2a', text: 'hi' },
+      {
+        onEvent: (event) => events.push(event),
+        onTaskId: (id) => { seenTaskId = id },
+      },
+    )
+    expect(seenTaskId).toBe('task-99')
+    expect(events).toHaveLength(1)
+  })
+
+  it('cancelTask 发送 JSON-RPC tasks/cancel 请求', async () => {
+    const mock = vi.fn(async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: '1', result: {} }), { status: 200 }))
+    vi.stubGlobal('fetch', mock)
+
+    await cancelTask('/a2a', 'task-42')
+    const init = mock.mock.calls[0][1] as RequestInit
+    const body = JSON.parse(String(init.body)) as { method: string; params: { id: string } }
+    expect(body.method).toBe('tasks/cancel')
+    expect(body.params.id).toBe('task-42')
+    expect(init.keepalive).toBe(true)
   })
 })

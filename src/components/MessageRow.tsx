@@ -46,13 +46,14 @@ export function MessageRow({
       </div>
       {/* 单条消息崩了只降级这一条，别把整段对话带走 */}
       <ErrorBoundary label={`message ${msg.id}`}>
-        {msg.ask ? (
+        {(msg.asks ?? (msg.ask ? [msg.ask] : [])).map((request) => (
           <ApprovalCard
-            request={msg.ask}
-            resolved={msg.askResolved}
-            onResolve={(decision) => onApproval(msg.ask!.approvalId, decision)}
+            key={request.approvalId}
+            request={request}
+            resolved={msg.askResolutions?.[request.approvalId] ?? (msg.ask?.approvalId === request.approvalId ? msg.askResolved : undefined)}
+            onResolve={(decision) => onApproval(request.approvalId, decision)}
           />
-        ) : null}
+        ))}
         {msg.tools?.length ? <ToolList tools={msg.tools} /> : null}
         {msg.text ? (
           <Markdown text={msg.text} streaming={Boolean(msg.streaming)} />

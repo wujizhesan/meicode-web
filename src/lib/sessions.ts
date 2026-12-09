@@ -10,6 +10,8 @@ export interface SessionMessage {
   tools?: ToolEvent[]
   ask?: ApprovalRequest
   askResolved?: ApprovalDecision | 'timeout'
+  asks?: ApprovalRequest[]
+  askResolutions?: Record<string, ApprovalDecision | 'timeout'>
 }
 
 export interface Session {

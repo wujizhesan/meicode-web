@@ -56,6 +56,7 @@ export const TERMINAL_STATES: ReadonlySet<TaskState> = new Set([
 export interface StreamHandlers {
   onEvent: (event: A2AStreamResponse) => void
   onContext?: (contextId: string) => void
+  onTaskId?: (taskId: string) => void
   onAsk?: (request: ApprovalRequest) => void
 }
 
@@ -124,10 +125,26 @@ export async function respondApproval(
   if (payload.error) throw new Error(payload.error.message ?? '审批回传被拒绝')
 }
 
-/** 把一段 SSE 文本拆成事件帧（`data: {...}`）。导出用于测试。 */
+/** 通知服务端真正取消正在执行的任务（避免仅断开前端 SSE 导致后端继续空跑） */
+export async function cancelTask(endpoint: string, taskId: string): Promise<void> {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: crypto.randomUUID(),
+      method: 'tasks/cancel',
+      params: { id: taskId },
+    }),
+  })
+  if (!response.ok) throw new Error(`取消任务失败：HTTP ${response.status}`)
+}
+
+/** 把一段 SSE 文本拆成事件帧（`data: {...}`），兼容 \r\n\r\n。导出用于测试。 */
 export function parseSseFrames(buffer: string): { frames: string[]; rest: string } {
   const frames: string[] = []
-  let rest = buffer
+  let rest = buffer.replace(/\r\n/g, '\n')
   let index = rest.indexOf('\n\n')
   while (index >= 0) {
     frames.push(rest.slice(0, index))
@@ -140,7 +157,7 @@ export function parseSseFrames(buffer: string): { frames: string[]; rest: string
 /** 从单个帧里取出 data 负载；没有 data 行（心跳/注释）返回 null。 */
 export function framePayload(frame: string): unknown | null {
   const dataLines: string[] = []
-  for (const line of frame.split('\n')) {
+  for (const line of frame.split(/\r?\n/)) {
     if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
   }
   if (dataLines.length === 0) return null
@@ -189,7 +206,13 @@ export async function streamMessage(
   let buffer = ''
 
   const dispatch = (frame: string): void => {
-    const payload = framePayload(frame)
+    let payload: unknown | null
+    try {
+      payload = framePayload(frame)
+    } catch {
+      // 单帧畸形 JSON 直接忽略，不打断整条流
+      return
+    }
     if (payload === null) return
     const envelope = payload as {
       result?: A2AStreamResponse
@@ -199,6 +222,10 @@ export async function streamMessage(
       throw new Error(envelope.error.message ?? `服务端错误 ${envelope.error.code ?? ''}`)
     }
     if (!envelope.result) return
+    const taskId = envelope.result.task?.id
+      ?? envelope.result.statusUpdate?.taskId
+      ?? envelope.result.artifactUpdate?.taskId
+    if (taskId) handlers.onTaskId?.(taskId)
     const askArtifact = envelope.result.artifactUpdate?.artifact
     if (askArtifact?.name === ASK_ARTIFACT_NAME && handlers.onAsk) {
       try {

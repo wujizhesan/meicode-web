@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import {
   ASK_ARTIFACT_NAME,
+  cancelTask,
   respondApproval,
   streamMessage,
   TOOL_ARTIFACT_NAME,
@@ -29,6 +30,7 @@ export function useA2aStream(options: Options) {
   const [taskState, setTaskState] = useState<TaskState | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
+  const taskIdRef = useRef<string | null>(null)
   // 一次任务内按 artifactId 累积：真实服务端一次性下发，mock 逐段追加，两种都要能拼
   const artifactIds = useRef<string[]>([])
   const artifactMap = useRef<Record<string, string>>({})
@@ -51,13 +53,21 @@ export function useA2aStream(options: Options) {
 
     const controller = new AbortController()
     abortRef.current = controller
+    taskIdRef.current = null
 
     try {
       await streamMessage(
         { endpoint, text, contextId, signal: controller.signal, toolEvents: true, interactive: true, contextHistory: true },
         {
           onContext: (value) => setContextFor(sessionId, value),
-          onAsk: (request) => patch(assistantId, (message) => ({ ...message, ask: request, askResolved: undefined })),
+          onTaskId: (value) => { taskIdRef.current = value },
+          onAsk: (request) => patch(assistantId, (message) => {
+            const existing = message.asks ?? (message.ask ? [message.ask] : [])
+            const nextAsks = existing.some((item) => item.approvalId === request.approvalId)
+              ? existing
+              : [...existing, request]
+            return { ...message, ask: request, asks: nextAsks }
+          }),
           onEvent: (event) => {
             if (event.task) setTaskState(event.task.status.state)
             if (event.statusUpdate) setTaskState(event.statusUpdate.status.state)
@@ -112,12 +122,17 @@ export function useA2aStream(options: Options) {
       }
     } finally {
       abortRef.current = null
+      taskIdRef.current = null
     }
   }, [busyElsewhere, contextId, endpoint, onConnectionLost, patch, sessionId, setContextFor, setMessages])
 
   const stop = useCallback((): void => {
+    const activeTaskId = taskIdRef.current
     abortRef.current?.abort()
-  }, [])
+    if (activeTaskId) {
+      void cancelTask(endpoint, activeTaskId).catch(() => {})
+    }
+  }, [endpoint])
 
   const resolveApproval = useCallback(async (
     messageId: string,
@@ -125,7 +140,11 @@ export function useA2aStream(options: Options) {
     decision: ApprovalDecision,
   ): Promise<void> => {
     await respondApproval(endpoint, approvalId, decision)
-    patch(messageId, (message) => ({ ...message, askResolved: decision }))
+    patch(messageId, (message) => ({
+      ...message,
+      askResolutions: { ...(message.askResolutions ?? {}), [approvalId]: decision },
+      ...(message.ask?.approvalId === approvalId ? { askResolved: decision } : {}),
+    }))
   }, [endpoint, patch])
 
   const resetTaskState = useCallback((): void => {
