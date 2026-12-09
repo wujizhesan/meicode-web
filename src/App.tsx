@@ -33,7 +33,14 @@ export function App(): ReactElement {
 
   useEffect(() => {
     let cancelled = false
-    fetch('/health')
+    setOnline(null)
+    let healthUrl = '/health'
+    try {
+      healthUrl = new URL('/health', new URL(endpoint, window.location.origin)).toString()
+    } catch {
+      healthUrl = '/health'
+    }
+    fetch(healthUrl)
       .then((response) => { if (!cancelled) setOnline(response.ok) })
       .catch(() => { if (!cancelled) setOnline(false) })
     return () => { cancelled = true }

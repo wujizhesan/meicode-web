@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 修复串行多工具审批回归：同一轮触发第 2 张审批卡时不再继承前一张的 `askResolved`，避免新审批按钮消失导致后端等待超时；同时为 `useA2aStream` 补齐同会话重入防抖保护。
+- 修复 `MarkdownRenderer` 高亮代码块点击「复制」输出 `[object Object]` 的 Bug（改为递归提取 ReactNode 纯文本并安全降级剪贴板异常），修复无语言标记代码块丢失 `<pre>` 排版，外链统一补齐 `target="_blank" rel="noopener noreferrer"`。
+- 修复 `Composer` 在中文输入法（IME）组词按 Enter 误发送的问题；修复非 HTTPS 局域网环境 `crypto.randomUUID` 缺失导致首屏崩溃；`App` 健康检查改为跟随当前配置的 `endpoint`。
+- 加固公开演示服务端 `server/demo.mjs`：修复静态文件 `startsWith(dist)` 同级目录穿越漏洞、外层 `try/catch` 防畸形 URL 崩溃、POST 请求体 1MB 限制与 UTF-8 缓冲、补充 `tasks/cancel` 路由与安全响应头。
 - 任务停止同步取消服务端：点击「停止」除中断前端 SSE 外，同步通过 `keepalive: true` 发送 `tasks/cancel` JSON-RPC 通知服务端终止执行，避免后台空跑消耗 Token。
 - 支持单轮并行审批卡片：`SessionMessage` 新增 `asks` / `askResolutions`（向后兼容旧存档 `ask`/`askResolved`），单轮触发多个审批请求时独立展示与审批，不再互相覆盖。
 - SSE 协议健壮性：`parseSseFrames` 与 `framePayload` 兼容反向代理输出的 `\r\n\r\n` 分隔符，单帧畸形 JSON 容错跳过不打断整条流；补充 3 项回归用例（Vitest 共 41 例）。

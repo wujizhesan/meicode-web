@@ -1,4 +1,4 @@
-import { memo, useState, type ReactElement, type ReactNode } from 'react'
+import { isValidElement, memo, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
@@ -7,15 +7,32 @@ import 'highlight.js/styles/github-dark.css'
 import { Check, Copy } from 'lucide-react'
 import { cn } from '../lib/utils'
 
+function extractText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(extractText).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) return extractText(node.props.children)
+  return ''
+}
+
 function CodeBlock({ className, children }: { className?: string; children?: ReactNode }): ReactElement {
   const [copied, setCopied] = useState(false)
-  const language = /language-(\w+)/.exec(className ?? '')?.[1] ?? 'text'
-  const text = String(children ?? '').replace(/\n$/, '')
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const language = /language-([\w-]+)/.exec(className ?? '')?.[1] ?? 'text'
+  const text = extractText(children).replace(/\n$/, '')
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+  }, [])
 
   const copy = async (): Promise<void> => {
-    await navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      if (timerRef.current) clearTimeout(timerRef.current)
+      timerRef.current = setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // 非安全上下文或权限受限时静默降级，不抛未捕获 rejection
+    }
   }
 
   return (
@@ -40,8 +57,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
 
 /**
  * 助手消息的 markdown 渲染。
- * 块级代码由 CodeBlock 自己带 <pre>，这里把默认 pre 换成透传，避免嵌套两层的边框和滚动容器。
- * 流式期间的半截文本（未闭合的围栏、半个列表）由 react-markdown 自行容忍。
+ * 块级代码由 CodeBlock 自己带 <pre>，支持无语言标记代码块与高亮后纯文本复制。
  */
 export default memo(function MarkdownRenderer({
   text,
@@ -56,14 +72,18 @@ export default memo(function MarkdownRenderer({
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
         components={{
-          pre: ({ children }) => <>{children}</>,
-          code: ({ className, children }) => {
-            const isBlock = /language-/.test(className ?? '')
-            if (!isBlock) {
-              return <code className={className}>{children}</code>
+          a: ({ children, ...props }) => (
+            <a {...props} target="_blank" rel="noopener noreferrer">
+              {children}
+            </a>
+          ),
+          pre: ({ children }) => {
+            if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+              return <CodeBlock className={children.props.className}>{children.props.children}</CodeBlock>
             }
-            return <CodeBlock className={className}>{children}</CodeBlock>
+            return <CodeBlock>{children}</CodeBlock>
           },
+          code: ({ className, children }) => <code className={className}>{children}</code>,
         }}
       >
         {text}

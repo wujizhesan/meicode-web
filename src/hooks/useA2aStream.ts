@@ -37,8 +37,8 @@ export function useA2aStream(options: Options) {
   const toolMap = useRef<Map<string, ToolEvent>>(new Map())
 
   const send = useCallback(async (text: string): Promise<void> => {
-    // 同一时刻只跑一个任务：两个会话各跑一路会让 abort/patch 互相打架
-    if (busyElsewhere || !sessionId) return
+    // 同一时刻只跑一个任务：避免同会话双击重入或跨会话互相打架
+    if (busyElsewhere || abortRef.current || !sessionId) return
 
     const assistantId = newId()
     setMessages((prev) => [
@@ -66,7 +66,7 @@ export function useA2aStream(options: Options) {
             const nextAsks = existing.some((item) => item.approvalId === request.approvalId)
               ? existing
               : [...existing, request]
-            return { ...message, ask: request, asks: nextAsks }
+            return { ...message, ask: request, askResolved: undefined, asks: nextAsks }
           }),
           onEvent: (event) => {
             if (event.task) setTaskState(event.task.status.state)
@@ -121,8 +121,10 @@ export function useA2aStream(options: Options) {
         onConnectionLost()
       }
     } finally {
-      abortRef.current = null
-      taskIdRef.current = null
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        taskIdRef.current = null
+      }
     }
   }, [busyElsewhere, contextId, endpoint, onConnectionLost, patch, sessionId, setContextFor, setMessages])
 

@@ -1,12 +1,45 @@
 // 演示服务：一个进程同时提供「构建产物」和「假的 A2A 后端」。
 // 目的：给这个前端一个能公开访问的链接，而不需要把本机的 MeiCode 暴露出去。
 // 不依赖任何第三方库，node server/demo.mjs 即可。
-import { createReadStream, existsSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { extname, join, normalize, resolve } from 'node:path'
+import { extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 
 const port = Number(process.env.PORT ?? 5274)
 const dist = resolve(process.cwd(), 'dist')
+const distReal = existsSync(dist) ? realpathSync(dist) : dist
+const MAX_BODY_BYTES = 1024 * 1024
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+}
+
+function isInsideDist(targetPath) {
+  const real = existsSync(targetPath) ? realpathSync(targetPath) : targetPath
+  const a = process.platform === 'win32' ? distReal.toLowerCase() : distReal
+  const b = process.platform === 'win32' ? real.toLowerCase() : real
+  if (a === b) return true
+  const rel = relative(a, b)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+async function readPostBody(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+    size += buf.length
+    if (size > MAX_BODY_BYTES) {
+      req.destroy()
+      const err = new Error('请求体过大')
+      err.statusCode = 413
+      throw err
+    }
+    chunks.push(buf)
+  }
+  return Buffer.concat(chunks, size).toString('utf8')
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -212,67 +245,113 @@ async function streamTask(res, reqId, params) {
     await sleep(24)
   }
 
+  if (closed || res.destroyed || res.writableEnded) return
   status('TASK_STATE_COMPLETED', { final: true })
   res.end()
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', 'http://localhost')
-
-  if (url.pathname === '/health') {
-    return sendJson(res, 200, { ok: true, mock: true })
-  }
-
-  if (req.method === 'POST' && (url.pathname === '/a2a' || url.pathname === '/')) {
-    let raw = ''
-    for await (const chunk of req) raw += chunk
-    let body
+  try {
+    let url
     try {
-      body = JSON.parse(raw || '{}')
+      url = new URL(req.url ?? '/', 'http://localhost')
     } catch {
-      return sendJson(res, 400, { error: { message: 'JSON 解析失败' } })
+      return sendJson(res, 400, { error: 'invalid url' })
     }
 
-    const method = String(body?.method ?? '')
-    const reqId = body?.id ?? null
-    const params = body?.params ?? {}
-
-    if (method === 'tasks/list') {
-      const query = String(params.query ?? '').trim().toLowerCase()
-      const tasks = query
-        ? history.filter((task) => task.history.some((message) => message.parts[0].text.toLowerCase().includes(query)))
-        : history
-      return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, result: { tasks, totalSize: tasks.length } })
+    if (url.pathname === '/health') {
+      return sendJson(res, 200, { ok: true, mock: true })
     }
 
-    if (method === 'tasks/get') {
-      const task = history.find((item) => item.id === params.id)
-      if (!task) return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, error: { code: -32004, message: '任务不存在' } })
-      return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, result: { task } })
+    if (req.method === 'POST' && (url.pathname === '/a2a' || url.pathname === '/')) {
+      let raw = ''
+      try {
+        raw = await readPostBody(req)
+      } catch (err) {
+        return sendJson(res, err?.statusCode ?? 400, { error: { message: err?.message ?? '读取请求体失败' } })
+      }
+      let body
+      try {
+        body = JSON.parse(raw || '{}')
+      } catch {
+        return sendJson(res, 400, { error: { message: 'JSON 解析失败' } })
+      }
+
+      const method = String(body?.method ?? '')
+      const reqId = body?.id ?? null
+      const params = body?.params ?? {}
+
+      if (method === 'tasks/list') {
+        const query = String(params.query ?? '').trim().toLowerCase()
+        const tasks = query
+          ? history.filter((task) => task.history.some((message) => message.parts[0].text.toLowerCase().includes(query)))
+          : history
+        return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, result: { tasks, totalSize: tasks.length } })
+      }
+
+      if (method === 'tasks/get') {
+        const task = history.find((item) => item.id === params.id)
+        if (!task) return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, error: { code: -32004, message: '任务不存在' } })
+        return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, result: { task } })
+      }
+
+      if (method === 'tasks/cancel') {
+        return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, result: { ok: true } })
+      }
+
+      if (method === 'message/stream') {
+        return streamTask(res, reqId, params)
+      }
+
+      if (method === 'meicode/approval') {
+        return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, result: { ok: true } })
+      }
+
+      return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, error: { code: -32601, message: `演示服务不支持 ${method}` } })
     }
 
-    if (method === 'message/stream') {
-      return streamTask(res, reqId, params)
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendJson(res, 405, { error: 'method not allowed' })
     }
 
-    if (method === 'meicode/approval') {
-      return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, result: { ok: true } })
+    // 静态文件
+    let pathname
+    try {
+      pathname = decodeURIComponent(url.pathname)
+    } catch {
+      return sendJson(res, 400, { error: 'invalid path encoding' })
     }
-
-    return sendJson(res, 200, { jsonrpc: '2.0', id: reqId, error: { code: -32601, message: `演示服务不支持 ${method}` } })
+    const candidate = normalize(join(dist, pathname === '/' ? 'index.html' : pathname))
+    if (!isInsideDist(candidate)) {
+      return sendJson(res, 403, { error: 'forbidden' })
+    }
+    const fallback = join(dist, 'index.html')
+    const file = existsSync(candidate) && statSync(candidate).isFile() ? candidate : fallback
+    if (!existsSync(file) || !isInsideDist(file)) {
+      return sendJson(res, 404, { error: 'not found' })
+    }
+    res.writeHead(200, {
+      'content-type': MIME[extname(file)] ?? 'application/octet-stream',
+      ...SECURITY_HEADERS,
+    })
+    if (req.method === 'HEAD') {
+      res.end()
+      return
+    }
+    const stream = createReadStream(file)
+    stream.on('error', () => {
+      if (!res.headersSent) sendJson(res, 500, { error: 'read failed' })
+      else res.destroy()
+    })
+    res.on('close', () => stream.destroy())
+    stream.pipe(res)
+  } catch {
+    if (!res.headersSent) sendJson(res, 500, { error: 'internal error' })
+    else res.destroy()
   }
-
-  // 静态文件
-  const pathname = decodeURIComponent(url.pathname)
-  const candidate = normalize(join(dist, pathname === '/' ? 'index.html' : pathname))
-  if (!candidate.startsWith(dist)) {
-    return sendJson(res, 403, { error: 'forbidden' })
-  }
-  const file = existsSync(candidate) && statSync(candidate).isFile() ? candidate : join(dist, 'index.html')
-  res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' })
-  createReadStream(file).pipe(res)
 })
 
+server.headersTimeout = 30_000
 server.listen(port, '0.0.0.0', () => {
   console.log(`demo: http://localhost:${port}  (static=${dist})`)
 })

@@ -104,6 +104,13 @@ export interface ApprovalRequest {
 
 export type ApprovalDecision = 'once' | 'session' | 'deny'
 
+function randomId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 /** 回传审批结果；服务端超时（默认 120s）会按拒绝处理 */
 export async function respondApproval(
   endpoint: string,
@@ -115,7 +122,7 @@ export async function respondApproval(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       jsonrpc: '2.0',
-      id: crypto.randomUUID(),
+      id: randomId(),
       method: 'meicode/approval',
       params: { approvalId, decision },
     }),
@@ -133,12 +140,14 @@ export async function cancelTask(endpoint: string, taskId: string): Promise<void
     keepalive: true,
     body: JSON.stringify({
       jsonrpc: '2.0',
-      id: crypto.randomUUID(),
+      id: randomId(),
       method: 'tasks/cancel',
       params: { id: taskId },
     }),
   })
   if (!response.ok) throw new Error(`取消任务失败：HTTP ${response.status}`)
+  const payload = await response.json().catch(() => ({})) as { error?: { message?: string } }
+  if (payload.error) throw new Error(payload.error.message ?? '取消任务被拒绝')
 }
 
 /** 把一段 SSE 文本拆成事件帧（`data: {...}`），兼容 \r\n\r\n。导出用于测试。 */
@@ -170,11 +179,11 @@ export async function streamMessage(
 ): Promise<void> {
   const body = {
     jsonrpc: '2.0',
-    id: crypto.randomUUID(),
+    id: randomId(),
     method: 'message/stream',
     params: {
       message: {
-        messageId: crypto.randomUUID(),
+        messageId: randomId(),
         role: 'ROLE_USER',
         parts: [{ kind: 'text', text: options.text }],
         ...(options.contextId ? { contextId: options.contextId } : {}),
@@ -241,24 +250,29 @@ export async function streamMessage(
     handlers.onEvent(envelope.result)
   }
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const { frames, rest } = parseSseFrames(buffer)
-    buffer = rest
-    for (const frame of frames) dispatch(frame)
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const { frames, rest } = parseSseFrames(buffer)
+      buffer = rest
+      for (const frame of frames) dispatch(frame)
+    }
+    // 收尾：最后可能还剩一帧没有以空行结束
+    buffer += decoder.decode()
+    if (buffer.trim()) dispatch(buffer)
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-  // 收尾：最后可能还剩一帧没有以空行结束
-  buffer += decoder.decode()
-  if (buffer.trim()) dispatch(buffer)
 }
 
 async function rpc<T>(endpoint: string, method: string, params: Record<string, unknown>): Promise<T> {
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: crypto.randomUUID(), method, params }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: randomId(), method, params }),
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   const payload = await response.json() as { result?: T; error?: { message?: string } }

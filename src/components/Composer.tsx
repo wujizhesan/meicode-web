@@ -44,6 +44,7 @@ export function Composer({
           placeholder="给 MeiCode 一个任务…（Enter 发送，Shift+Enter 换行）"
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               submit()

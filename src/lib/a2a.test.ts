@@ -272,7 +272,7 @@ describe('SSE CRLF 兼容、畸形帧容错与任务取消', () => {
   })
 
   it('cancelTask 发送 JSON-RPC tasks/cancel 请求', async () => {
-    const mock = vi.fn(async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: '1', result: {} }), { status: 200 }))
+    const mock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ jsonrpc: '2.0', id: '1', result: {} }), { status: 200 }))
     vi.stubGlobal('fetch', mock)
 
     await cancelTask('/a2a', 'task-42')

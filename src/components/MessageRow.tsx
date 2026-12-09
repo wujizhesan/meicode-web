@@ -50,7 +50,9 @@ export function MessageRow({
           <ApprovalCard
             key={request.approvalId}
             request={request}
-            resolved={msg.askResolutions?.[request.approvalId] ?? (msg.ask?.approvalId === request.approvalId ? msg.askResolved : undefined)}
+            resolved={msg.asks
+              ? msg.askResolutions?.[request.approvalId]
+              : (msg.ask?.approvalId === request.approvalId ? msg.askResolved : undefined)}
             onResolve={(decision) => onApproval(request.approvalId, decision)}
           />
         ))}
