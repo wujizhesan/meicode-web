@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 任务停止同步取消服务端：点击「停止」除中断前端 SSE 外，同步通过 `keepalive: true` 发送 `tasks/cancel` JSON-RPC 通知服务端终止执行，避免后台空跑消耗 Token。
+- 支持单轮并行审批卡片：`SessionMessage` 新增 `asks` / `askResolutions`（向后兼容旧存档 `ask`/`askResolved`），单轮触发多个审批请求时独立展示与审批，不再互相覆盖。
+- SSE 协议健壮性：`parseSseFrames` 与 `framePayload` 兼容反向代理输出的 `\r\n\r\n` 分隔符，单帧畸形 JSON 容错跳过不打断整条流；补充 3 项回归用例（Vitest 共 41 例）。
 - 历史搜索兼容旧服务端：`listTasks` 在服务端忽略 `query` 时按任务正文本地兜底过滤。
   这层过滤只剔除「所有消息都不含关键词」的任务，对服务端已过滤的结果是幂等的；
   代价是旧服务端下只能搜到已加载的这一页。新增 6 个用例覆盖大小写、空关键词、
